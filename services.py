@@ -1,7 +1,16 @@
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
+from ledger_service import ensure_user_ledger_accounts
+from decimal import Decimal
+from split_engine import calculate_allocations
 
-from models import User, Wallet, Beneficiary, SplitRule
+from models import (
+    User, 
+    Wallet, 
+    Beneficiary, 
+    SplitRule, 
+    LedgerAccount
+)
 
 from schemas import(
     UserProfileCreate,
@@ -10,8 +19,6 @@ from schemas import(
     SplitRuleCreate,
 )
 
-from decimal import Decimal
-from split_engine import calculate_allocations
 
 def create_user_profile(
     db: Session,
@@ -37,10 +44,13 @@ def create_wallet(db, user_id, wallet_data: WalletCreate):
     )
 
     db.add(wallet)
-    db.commit()
-    db.refresh(wallet)
+    db.flush()
 
+    ensure_user_ledger_accounts(db, user_id)
+
+    db.refresh(wallet)
     return wallet
+
 
 
 def get_user_wallets(db, user_id):

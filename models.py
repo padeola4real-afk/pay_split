@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-
+from database import Base
 from decimal import Decimal
 
 from sqlalchemy import (
@@ -12,13 +12,16 @@ from sqlalchemy import (
     ForeignKey,
     String,
     func,
-    Uuid
+    Uuid,
+    BigInteger,
+    Index, 
+    text
 )
 
-from sqlalchemy.orm import Mapped, mapped_column
-
-from database import Base
-
+from sqlalchemy.orm import (
+    Mapped,
+    mapped_column,
+)
 
 class User(Base):
     __tablename__ = "users"
@@ -154,5 +157,160 @@ class SplitRule(Base):
         CheckConstraint(
             "allocation_type != 'percentage' OR allocation_value <= 100",
             name="percentage_limit"
+        )
+    )
+
+class LedgerAccount(Base):
+    __tablename__ = "ledger_accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True
+    )
+
+    wallet_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("wallets.id", ondelete="RESTRICT"),
+        nullable=True,
+        unique=True
+    )
+
+    account_type: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )
+
+    currency: Mapped[str] = mapped_column(
+        String(3), default="NGN", nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+    CheckConstraint(
+        """
+        (
+            account_type = 'wallet'
+            AND wallet_id IS NOT NULL
+            AND user_id IS NOT NULL
+        )
+        OR
+        (
+            account_type = 'salary_collection'
+            AND wallet_id IS NULL
+            AND user_id IS NOT NULL
+        )
+        OR
+        (
+            account_type = 'system_clearing'
+            AND wallet_id IS NULL
+            AND user_id IS NULL
+        )
+        """,
+        name="valid_ledger_account_type"
+    ),
+    Index(
+        "uq_user_salary_collection_account",
+        "user_id",
+        unique=True,
+        postgresql_where=text("account_type = 'salary_collection'")
+    ),
+    Index(
+        "uq_system_clearing_account",
+        "account_type",
+        unique=True,
+        postgresql_where=text("account_type = 'system_clearing'")
+    )
+)
+
+
+class FinancialTransaction(Base):
+    __tablename__ = "financial_transactions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True
+    )
+
+    reference: Mapped[str] = mapped_column(
+        String(100), unique=True, nullable=False
+    )
+
+    transaction_type: Mapped[str] = mapped_column(
+        String(30), nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False
+    )
+
+    amount_minor: Mapped[int] = mapped_column(
+        BigInteger, nullable=False
+    )
+
+    currency: Mapped[str] = mapped_column(
+        String(3), default="NGN", nullable=False
+    )
+
+    description: Mapped[str | None] = mapped_column(String(500))
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("amount_minor > 0", name="positive_transaction_amount"),
+    )
+
+
+class LedgerEntry(Base):
+    __tablename__ = "ledger_entries"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+
+    transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("financial_transactions.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True
+    )
+
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ledger_accounts.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True
+    )
+
+    entry_type: Mapped[str] = mapped_column(
+        String(10), nullable=False
+    )
+
+    amount_minor: Mapped[int] = mapped_column(
+        BigInteger, nullable=False
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "entry_type IN ('debit', 'credit')",
+            name="valid_entry_type"
+        ),
+        CheckConstraint(
+            "amount_minor > 0",
+            name="positive_ledger_amount"
         )
     )
