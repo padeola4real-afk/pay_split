@@ -16,16 +16,21 @@ from split_engine import calculate_allocations
 
 def execute_salary_split(db, user_id, salary_transaction_id):
     try:
-        # Confirm the user is eligible for financial operations.
-        user = db.query(User).filter(User.id == user_id).with_for_update().first()
+        user = (
+            db.query(User)
+            .filter(User.id == user_id)
+            .with_for_update()
+            .first()
+        )
 
         if not user:
             raise ValueError("User profile not found.")
 
         if user.kyc_status != "approved":
-            raise ValueError("KYC verification must be approved before splitting salary.")
+            raise ValueError(
+                "KYC verification must be approved before splitting salary."
+            )
 
-        # Only confirmed salary pay-ins can trigger a split.
         salary_payment = (
             db.query(FinancialTransaction)
             .filter(
@@ -41,7 +46,6 @@ def execute_salary_split(db, user_id, salary_transaction_id):
         if not salary_payment:
             raise ValueError("Successful salary payment not found.")
 
-        # A salary payment must never be executed twice.
         existing_execution = (
             db.query(SplitExecution)
             .filter(
@@ -51,7 +55,9 @@ def execute_salary_split(db, user_id, salary_transaction_id):
         )
 
         if existing_execution:
-            raise ValueError("This salary payment has already been processed.")
+            raise ValueError(
+                "This salary payment has already been processed."
+            )
 
         salary_account = (
             db.query(LedgerAccount)
@@ -72,11 +78,17 @@ def execute_salary_split(db, user_id, salary_transaction_id):
                 SplitRule.user_id == user_id,
                 SplitRule.is_active.is_(True),
             )
-            .order_by(SplitRule.priority.asc(), SplitRule.created_at.asc())
+            .order_by(
+                SplitRule.priority.asc(),
+                SplitRule.created_at.asc(),
+            )
             .all()
         )
 
-        salary_amount = Decimal(salary_payment.amount_minor) / Decimal("100")
+        salary_amount = (
+            Decimal(salary_payment.amount_minor) / Decimal("100")
+        )
+
         calculation = calculate_allocations(salary_amount, rules)
 
         execution = SplitExecution(
@@ -87,10 +99,12 @@ def execute_salary_split(db, user_id, salary_transaction_id):
             total_allocated_minor=0,
             remaining_minor=salary_payment.amount_minor,
         )
+
         db.add(execution)
         db.flush()
 
         total_allocated_minor = 0
+        pending_reserved_minor = 0
         has_pending_beneficiary = False
         has_skipped_rule = False
 
@@ -98,6 +112,7 @@ def execute_salary_split(db, user_id, salary_transaction_id):
             requested_minor = int(
                 allocation["requested_amount"] * Decimal("100")
             )
+
             available_minor = int(
                 allocation["available_amount"] * Decimal("100")
             )
@@ -129,11 +144,18 @@ def execute_salary_split(db, user_id, salary_transaction_id):
                         f"Ledger account missing for wallet rule: {rule.name}"
                     )
 
-                current_balance = get_account_balance(db, salary_account.id)
+                current_balance = get_account_balance(
+                    db, salary_account.id
+                )
 
-                if current_balance < requested_minor:
+                usable_balance = (
+                    current_balance - pending_reserved_minor
+                )
+
+                if usable_balance < requested_minor:
                     item_status = "skipped_insufficient_funds"
                     has_skipped_rule = True
+
                 else:
                     transfer = post_internal_transfer(
                         db=db,
@@ -152,8 +174,8 @@ def execute_salary_split(db, user_id, salary_transaction_id):
                     item_status = "successful"
 
             else:
-                # Do not claim a beneficiary transfer succeeded without
-                # confirmation from a real payment provider.
+                # Reserve the amount for a future provider transfer.
+                pending_reserved_minor += requested_minor
                 item_status = "pending_provider"
                 has_pending_beneficiary = True
 
@@ -170,7 +192,11 @@ def execute_salary_split(db, user_id, salary_transaction_id):
                 )
             )
 
-        remaining_minor = salary_payment.amount_minor - total_allocated_minor
+        remaining_minor = (
+            salary_payment.amount_minor
+            - total_allocated_minor
+            - pending_reserved_minor
+        )
 
         if has_pending_beneficiary:
             execution_status = "pending"
@@ -192,7 +218,9 @@ def execute_salary_split(db, user_id, salary_transaction_id):
 
     except IntegrityError:
         db.rollback()
-        raise ValueError("This salary payment has already been processed.")
+        raise ValueError(
+            "This salary payment has already been processed."
+        )
 
     except Exception:
         db.rollback()
