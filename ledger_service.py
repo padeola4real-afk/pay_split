@@ -5,7 +5,10 @@ from models import (
     LedgerAccount,
     FinancialTransaction,
     LedgerEntry,
-    Wallet
+    Wallet,
+    FundReservation,
+    SplitExecutionItem,
+    SplitExecution,
 )
 
 def get_account_balance(db, account_id):
@@ -29,6 +32,63 @@ def get_account_balance(db, account_id):
     )
 
     return balance
+
+def get_available_balance(db, account_id):
+    account = db.query(LedgerAccount).filter(
+        LedgerAccount.id == account_id
+    ).first()
+
+    if not account:
+        raise ValueError("Ledger account not found.")
+
+    reserved = (
+        db.query(func.coalesce(func.sum(FundReservation.amount_minor), 0))
+        .join(
+            SplitExecutionItem,
+            FundReservation.execution_item_id == SplitExecutionItem.id
+        )
+        .join(
+            SplitExecution,
+            SplitExecutionItem.execution_id == SplitExecution.id
+        )
+        .filter(
+            FundReservation.user_id == account.user_id,
+            FundReservation.status == "pending",
+        )
+        .scalar()
+    )
+
+    return get_account_balance(db, account_id) - reserved
+
+
+def get_available_balance(db, account_id):
+    """Return ledger balance minus funds reserved for pending transfers."""
+    from models import FundReservation, SplitExecutionItem, SplitExecution
+
+    ledger_balance = get_account_balance(db, account_id)
+
+    pending_reservations = (
+        db.query(func.coalesce(func.sum(FundReservation.amount_minor), 0))
+        .join(
+            SplitExecutionItem,
+            FundReservation.execution_item_id == SplitExecutionItem.id
+        )
+        .join(
+            SplitExecution,
+            SplitExecutionItem.execution_id == SplitExecution.id
+        )
+        .filter(
+            FundReservation.status == "pending",
+            SplitExecution.user_id == (
+                db.query(LedgerAccount.user_id)
+                .filter(LedgerAccount.id == account_id)
+                .scalar_subquery()
+            )
+        )
+        .scalar()
+    )
+
+    return ledger_balance - pending_reservations
 
 
 
@@ -323,7 +383,8 @@ def post_internal_transfer(
         return transaction
 
     except IntegrityError:
-        db.rollback()
+        if commit:
+            db.rollback()
 
         existing = (
             db.query(FinancialTransaction)
@@ -346,5 +407,6 @@ def post_internal_transfer(
         raise
 
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise

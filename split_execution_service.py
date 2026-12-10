@@ -9,8 +9,15 @@ from models import (
     SplitExecutionItem,
     FinancialTransaction,
     LedgerAccount,
+    FundReservation,
 )
-from ledger_service import get_account_balance, post_internal_transfer
+
+from ledger_service import (
+    get_account_balance,
+    get_available_balance,
+    post_internal_transfer,
+)
+
 from split_engine import calculate_allocations
 
 
@@ -109,6 +116,7 @@ def execute_salary_split(db, user_id, salary_transaction_id):
         has_skipped_rule = False
 
         for allocation, rule in zip(calculation["allocations"], rules):
+
             requested_minor = int(
                 allocation["requested_amount"] * Decimal("100")
             )
@@ -128,35 +136,33 @@ def execute_salary_split(db, user_id, salary_transaction_id):
             if item_status == "skipped_insufficient_funds":
                 has_skipped_rule = True
 
-            elif rule.wallet_id:
-                wallet_account = (
-                    db.query(LedgerAccount)
-                    .filter(
-                        LedgerAccount.wallet_id == rule.wallet_id,
-                        LedgerAccount.user_id == user_id,
-                        LedgerAccount.account_type == "wallet",
-                    )
-                    .first()
+            else:
+                spendable_balance = (
+                    get_available_balance(db, salary_account.id)
+                    - pending_reserved_minor
                 )
 
-                if not wallet_account:
-                    raise ValueError(
-                        f"Ledger account missing for wallet rule: {rule.name}"
-                    )
-
-                current_balance = get_account_balance(
-                    db, salary_account.id
-                )
-
-                usable_balance = (
-                    current_balance - pending_reserved_minor
-                )
-
-                if usable_balance < requested_minor:
+                if spendable_balance < requested_minor:
                     item_status = "skipped_insufficient_funds"
                     has_skipped_rule = True
 
-                else:
+                elif rule.wallet_id:
+
+                    wallet_account = (
+                        db.query(LedgerAccount)
+                        .filter(
+                            LedgerAccount.wallet_id == rule.wallet_id,
+                            LedgerAccount.user_id == user_id,
+                            LedgerAccount.account_type == "wallet",
+                        )
+                        .first()
+                    )
+
+                    if not wallet_account:
+                        raise ValueError(
+                            f"Ledger account missing for wallet rule: {rule.name}"
+                        )
+
                     transfer = post_internal_transfer(
                         db=db,
                         user_id=user_id,
@@ -173,24 +179,34 @@ def execute_salary_split(db, user_id, salary_transaction_id):
                     total_allocated_minor += allocated_minor
                     item_status = "successful"
 
-            else:
-                # Reserve the amount for a future provider transfer.
-                pending_reserved_minor += requested_minor
-                item_status = "pending_provider"
-                has_pending_beneficiary = True
+                else:
+                    item_status = "pending_provider"
+                    pending_reserved_minor += requested_minor
+                    has_pending_beneficiary = True
 
-            db.add(
-                SplitExecutionItem(
-                    execution_id=execution.id,
-                    split_rule_id=rule.id,
-                    destination_type=destination_type,
-                    requested_amount_minor=requested_minor,
-                    allocated_amount_minor=allocated_minor,
-                    available_amount_minor=available_minor,
-                    status=item_status,
-                    transfer_transaction_id=transfer_id,
-                )
+            item = SplitExecutionItem(
+                execution_id=execution.id,
+                split_rule_id=rule.id,
+                destination_type=destination_type,
+                requested_amount_minor=requested_minor,
+                allocated_amount_minor=allocated_minor,
+                available_amount_minor=available_minor,
+                status=item_status,
+                transfer_transaction_id=transfer_id,
             )
+
+            db.add(item)
+            db.flush()
+
+            if item_status == "pending_provider":
+                db.add(
+                    FundReservation(
+                        user_id=user_id,
+                        execution_item_id=item.id,
+                        amount_minor=requested_minor,
+                        status="pending",
+                    )
+                )
 
         remaining_minor = (
             salary_payment.amount_minor

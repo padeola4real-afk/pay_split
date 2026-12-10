@@ -364,3 +364,94 @@ class SplitExecutionItem(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+class FundReservation(Base):
+    __tablename__ = "fund_reservations"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True
+    )
+
+    execution_item_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("split_execution_items.id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True
+    )
+
+    amount_minor: Mapped[int] = mapped_column(
+        BigInteger, nullable=False
+    )
+
+    status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="pending"
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "amount_minor > 0",
+            name="positive_reservation_amount"
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'settled', 'released')",
+            name="valid_reservation_status"
+        ),
+    )
+
+class KYCVerification(Base):
+    __tablename__ = "kyc_verifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False, index=True
+    )
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)
+    verification_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="pending"
+    )
+    provider_reference: Mapped[str | None] = mapped_column(
+        String(150), nullable=True, unique=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(),
+        onupdate=func.now()
+    )
+
+
+class KYCVerificationAttempt(Base):
+    __tablename__ = "kyc_verification_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    verification_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("kyc_verifications.id", ondelete="RESTRICT"),
+        nullable=False, index=True
+    )
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

@@ -1,203 +1,200 @@
+import uuid
 from uuid import UUID
 
-from test_database import TestSessionLocal
 from models import (
-    User,
     Wallet,
     LedgerAccount,
     FinancialTransaction,
-    LedgerEntry
+    LedgerEntry,
 )
+
+from test_database import TestSessionLocal
+
 from ledger_service import (
     ensure_user_ledger_accounts,
     record_salary_payin,
     post_internal_transfer,
-    get_account_balance
+    get_account_balance,
 )
 
 
-TEST_USER_ID = UUID("9d63e7e2-b199-4f78-8332-e36bf2a7bddb")
+# Use the existing test user profile.
+USER_ID = UUID("9d63e7e2-b199-4f78-8332-e36bf2a7bddb")
 
-SALARY_REFERENCE = "test:salary:2026-12-09-001"
-ALLOCATION_REFERENCE = "test:wallet-allocation:2026-12-09-001"
+SALARY_AMOUNT = 1_000_000       # ₦10,000.00
+ALLOCATION_AMOUNT = 400_000     # ₦4,000.00
 
-SALARY_AMOUNT = 1_000_000       # ₦10,000 in kobo
-ALLOCATION_AMOUNT = 400_000     # ₦4,000 in kobo
-
-
-def create_test_user(db):
-    user = db.query(User).filter(User.id == TEST_USER_ID).first()
-
-    if not user:
-        user = User(
-            id=TEST_USER_ID,
-            first_name="Test",
-            last_name="User",
-            country="Nigeria",
-            phone_number="08000000000"
-        )
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-
-    return user
-
-
-def create_system_clearing_account(db):
-    account = (
-        db.query(LedgerAccount)
-        .filter(LedgerAccount.account_type == "system_clearing")
-        .first()
-    )
-
-    if not account:
-        account = LedgerAccount(
-            user_id=None,
-            wallet_id=None,
-            account_type="system_clearing",
-            currency="NGN"
-        )
-        db.add(account)
-        db.commit()
-        db.refresh(account)
-
-    return account
-
-
-def create_test_wallet(db):
-    wallet = (
-        db.query(Wallet)
-        .filter(
-            Wallet.user_id == TEST_USER_ID,
-            Wallet.name == "Test Savings Wallet"
-        )
-        .first()
-    )
-
-    if not wallet:
-        wallet = Wallet(
-            user_id=TEST_USER_ID,
-            name="Test Savings Wallet",
-            category="savings",
-            description="Wallet used for ledger testing"
-        )
-        db.add(wallet)
-        db.commit()
-        db.refresh(wallet)
-
-    return wallet
-
-
-def count_transactions(db, reference):
-    return (
-        db.query(FinancialTransaction)
-        .filter(FinancialTransaction.reference == reference)
-        .count()
-    )
-
-
-def count_ledger_entries(db, reference):
-    transaction = (
-        db.query(FinancialTransaction)
-        .filter(FinancialTransaction.reference == reference)
-        .first()
-    )
-
-    if not transaction:
-        return 0
-
-    return (
-        db.query(LedgerEntry)
-        .filter(LedgerEntry.transaction_id == transaction.id)
-        .count()
-    )
+# Unique references make every test run independent.
+SALARY_REFERENCE = f"test:salary:{uuid.uuid4()}"
+ALLOCATION_REFERENCE = f"test:wallet-allocation:{uuid.uuid4()}"
 
 
 def main():
     db = TestSessionLocal()
 
     try:
-        # 1. Prepare test records and ledger accounts.
-        user = create_test_user(db)
-        create_system_clearing_account(db)
-        wallet = create_test_wallet(db)
+        # 1. Create a wallet for the existing test user.
+        wallet = Wallet(
+            user_id=USER_ID,
+            name="Ledger Test Wallet",
+            category="savings",
+        )
 
-        ensure_user_ledger_accounts(db, user.id)
+        db.add(wallet)
+        db.commit()
+        db.refresh(wallet)
+
+        # 2. Ensure the user's ledger accounts exist.
+        ensure_user_ledger_accounts(db, USER_ID)
 
         salary_account = (
             db.query(LedgerAccount)
             .filter(
-                LedgerAccount.user_id == user.id,
-                LedgerAccount.account_type == "salary_collection"
+                LedgerAccount.user_id == USER_ID,
+                LedgerAccount.account_type == "salary_collection",
             )
-            .one()
+            .first()
         )
 
         wallet_account = (
             db.query(LedgerAccount)
             .filter(LedgerAccount.wallet_id == wallet.id)
-            .one()
+            .first()
         )
 
-        # 2. Record a simulated confirmed salary payment.
-        record_salary_payin(
+        assert salary_account is not None, "Salary account not found"
+        assert wallet_account is not None, "Wallet account not found"
+
+        # 3. Capture balances BEFORE any transactions.
+        salary_balance_before = get_account_balance(
+            db, salary_account.id
+        )
+        wallet_balance_before = get_account_balance(
+            db, wallet_account.id
+        )
+
+        # 4. Record a salary payment.
+        salary_payment = record_salary_payin(
             db=db,
-            user_id=user.id,
+            user_id=USER_ID,
             amount_minor=SALARY_AMOUNT,
-            reference=SALARY_REFERENCE
+            reference=SALARY_REFERENCE,
+            description="Ledger test salary payment",
         )
 
-        # 3. Repeat the same pay-in to test idempotency.
-        record_salary_payin(
+        # 5. Repeat the same payment to test idempotency.
+        duplicate_salary_payment = record_salary_payin(
             db=db,
-            user_id=user.id,
+            user_id=USER_ID,
             amount_minor=SALARY_AMOUNT,
-            reference=SALARY_REFERENCE
+            reference=SALARY_REFERENCE,
+            description="Duplicate ledger test salary payment",
         )
 
-        assert count_transactions(db, SALARY_REFERENCE) == 1
-        assert count_ledger_entries(db, SALARY_REFERENCE) == 2
+        assert salary_payment.id == duplicate_salary_payment.id, (
+            "Duplicate salary payment was not prevented"
+        )
 
-        # 4. Allocate ₦4,000 from salary account to the wallet.
-        post_internal_transfer(
+        # 6. Move part of the salary into the wallet.
+        allocation = post_internal_transfer(
             db=db,
-            user_id=user.id,
+            user_id=USER_ID,
             source_account_id=salary_account.id,
             destination_account_id=wallet_account.id,
             amount_minor=ALLOCATION_AMOUNT,
             reference=ALLOCATION_REFERENCE,
-            description="Test salary wallet allocation"
+            description="Ledger test wallet allocation",
         )
 
-        # 5. Repeat the same allocation to test idempotency.
-        post_internal_transfer(
+        # 7. Repeat the allocation to test idempotency.
+        duplicate_allocation = post_internal_transfer(
             db=db,
-            user_id=user.id,
+            user_id=USER_ID,
             source_account_id=salary_account.id,
             destination_account_id=wallet_account.id,
             amount_minor=ALLOCATION_AMOUNT,
             reference=ALLOCATION_REFERENCE,
-            description="Test salary wallet allocation"
+            description="Duplicate ledger test allocation",
         )
 
-        assert count_transactions(db, ALLOCATION_REFERENCE) == 1
-        assert count_ledger_entries(db, ALLOCATION_REFERENCE) == 2
+        assert allocation.id == duplicate_allocation.id, (
+            "Duplicate wallet allocation was not prevented"
+        )
 
-        # 6. Verify final balances.
-        salary_balance = get_account_balance(db, salary_account.id)
-        wallet_balance = get_account_balance(db, wallet_account.id)
+        # 8. Verify transaction counts.
+        salary_count = (
+            db.query(FinancialTransaction)
+            .filter(
+                FinancialTransaction.reference == SALARY_REFERENCE
+            )
+            .count()
+        )
 
-        assert salary_balance == 600_000
-        assert wallet_balance == 400_000
+        allocation_count = (
+            db.query(FinancialTransaction)
+            .filter(
+                FinancialTransaction.reference == ALLOCATION_REFERENCE
+            )
+            .count()
+        )
 
-        print("\nLEDGER TEST PASSED")
-        print("------------------")
-        print("Salary pay-in:       ₦10,000.00")
-        print("Wallet allocation:   ₦4,000.00")
-        print(f"Salary balance:      ₦{salary_balance / 100:,.2f}")
-        print(f"Wallet balance:      ₦{wallet_balance / 100:,.2f}")
-        print("Pay-in duplicates:   Prevented")
-        print("Allocation duplicates: Prevented")
+        assert salary_count == 1, "Duplicate salary transaction detected"
+        assert allocation_count == 1, "Duplicate allocation detected"
+
+        # 9. Verify double-entry records.
+        allocation_entries = (
+            db.query(LedgerEntry)
+            .filter(LedgerEntry.transaction_id == allocation.id)
+            .count()
+        )
+
+        assert allocation_entries == 2, (
+            f"Expected 2 ledger entries, found {allocation_entries}"
+        )
+
+        # 10. Verify final account balances.
+        salary_balance_after = get_account_balance(
+            db, salary_account.id
+        )
+        wallet_balance_after = get_account_balance(
+            db, wallet_account.id
+        )
+
+        expected_salary_balance = (
+            salary_balance_before
+            + SALARY_AMOUNT
+            - ALLOCATION_AMOUNT
+        )
+
+        expected_wallet_balance = (
+            wallet_balance_before
+            + ALLOCATION_AMOUNT
+        )
+
+        assert salary_balance_after == expected_salary_balance, (
+            "Salary account balance is incorrect"
+        )
+
+        assert wallet_balance_after == expected_wallet_balance, (
+            "Wallet account balance is incorrect"
+        )
+
+        # 11. Report results.
+        print("\nLEDGER TEST")
+        print("-" * 35)
+        print(f"Salary credited:       ₦{SALARY_AMOUNT / 100:,.2f}")
+        print(f"Wallet allocation:     ₦{ALLOCATION_AMOUNT / 100:,.2f}")
+        print(
+            f"Salary balance:        ₦{salary_balance_after / 100:,.2f}"
+        )
+        print(
+            f"Wallet balance:        ₦{wallet_balance_after / 100:,.2f}"
+        )
+        print(f"Salary transactions:   {salary_count}")
+        print(f"Allocation transactions: {allocation_count}")
+        print(f"Allocation ledger entries: {allocation_entries}")
+        print("Duplicate operations:  Prevented")
+        print("\nTEST PASSED")
 
     except Exception:
         db.rollback()

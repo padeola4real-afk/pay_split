@@ -17,6 +17,12 @@ def run_test():
         if not user:
             raise RuntimeError("Test user not found.")
 
+        db.query(SplitRule).filter(
+            SplitRule.user_id == USER_ID
+        ).update({"is_active": False})
+
+        db.commit()
+
         user.kyc_status = "approved"
 
         wallet = Wallet(

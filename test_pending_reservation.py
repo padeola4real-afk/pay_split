@@ -1,5 +1,6 @@
 from decimal import Decimal
 from uuid import UUID
+import uuid
 
 from sqlalchemy import select
 
@@ -76,7 +77,7 @@ def test_pending_beneficiary_reserves_salary_amount():
             db=db,
             user_id=TEST_USER_ID,
             amount_minor=500000,
-            reference="test-pending-reservation-5000",
+            reference=f"test-pending-reservation-{uuid.uuid4()}",
             description="Pending reservation test",
         )
 

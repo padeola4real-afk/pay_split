@@ -23,6 +23,12 @@ def run_test():
         if not user:
             raise RuntimeError("Test user profile not found.")
 
+        db.query(SplitRule).filter(
+            SplitRule.user_id == TEST_USER_ID
+        ).update({"is_active": False})
+
+        db.commit()
+
         # Enable KYC only in the test database.
         user.kyc_status = "approved"
         db.commit()
