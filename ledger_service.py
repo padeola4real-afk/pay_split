@@ -217,7 +217,8 @@ def post_internal_transfer(
     destination_account_id,
     amount_minor,
     reference,
-    description=None
+    description=None,
+    commit=True
 ):
     if amount_minor <= 0:
         raise ValueError("Transfer amount must be greater than zero.")
@@ -312,9 +313,12 @@ def post_internal_transfer(
         )
 
         db.add_all([debit, credit])
-        db.commit()
+        db.flush()
 
-        db.refresh(transaction)
+        # Allow the caller to manage the transaction when needed.
+        if commit:
+            db.commit()
+            db.refresh(transaction)
 
         return transaction
 

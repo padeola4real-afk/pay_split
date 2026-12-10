@@ -111,3 +111,5 @@ class SplitRuleResponse(BaseModel):
 class SplitPreviewRequest(BaseModel):
     salary_amount: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
 
+class SplitExecutionRequest(BaseModel):
+    salary_transaction_id: UUID

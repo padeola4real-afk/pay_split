@@ -314,3 +314,53 @@ class LedgerEntry(Base):
             name="positive_ledger_amount"
         )
     )
+
+class SplitExecution(Base):
+    __tablename__ = "split_executions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False, index=True
+    )
+    source_transaction_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("financial_transactions.id", ondelete="RESTRICT"),
+        nullable=False, unique=True
+    )
+    status: Mapped[str] = mapped_column(String(30), nullable=False)
+    original_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_allocated_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    remaining_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class SplitExecutionItem(Base):
+    __tablename__ = "split_execution_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    execution_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("split_executions.id", ondelete="RESTRICT"),
+        nullable=False, index=True
+    )
+    split_rule_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("split_rules.id", ondelete="RESTRICT"),
+        nullable=False
+    )
+    destination_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    requested_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    allocated_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    available_amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(40), nullable=False)
+    transfer_transaction_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("financial_transactions.id", ondelete="RESTRICT"),
+        nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )

@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from auth import get_current_user
 from database import get_db
+from split_execution_service import execute_salary_split
 
 from schemas import (
     UserProfileCreate,
@@ -13,7 +14,8 @@ from schemas import (
     BeneficiaryResponse,
     SplitRuleCreate, 
     SplitRuleResponse,
-    SplitPreviewRequest
+    SplitPreviewRequest,
+    SplitExecutionRequest
 )
 
 from services import (
@@ -181,3 +183,39 @@ def preview_split(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(error)
         )
+
+@app.post("/split-rules/run-now")
+def run_salary_split(
+    data: SplitExecutionRequest,
+    user_id=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        execution = execute_salary_split(
+            db,
+            user_id,
+            data.salary_transaction_id,
+        )
+
+        return {
+            "execution_id": str(execution.id),
+            "salary_transaction_id": str(execution.source_transaction_id),
+            "status": execution.status,
+            "original_amount_minor": execution.original_amount_minor,
+            "total_allocated_minor": execution.total_allocated_minor,
+            "remaining_minor": execution.remaining_minor,
+        }
+
+    except ValueError as error:
+        message = str(error)
+
+        if "not found" in message:
+            code = status.HTTP_404_NOT_FOUND
+        elif "already been processed" in message or "KYC" in message:
+            code = status.HTTP_409_CONFLICT
+        else:
+            code = status.HTTP_400_BAD_REQUEST
+
+        raise HTTPException(status_code=code, detail=message)
+
+        
